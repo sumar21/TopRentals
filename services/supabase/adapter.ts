@@ -600,10 +600,10 @@ export function createSupabaseAdapter(): DataApi {
           if (error) throw error;
           return (data ?? []).map(repuestoOTFromDb);
         },
+        // Paginated (selectAll): PostgREST caps a plain select at 1000 rows and repuestos_ot already has 1021 —
+        // a bare .select() silently dropped the newest rows from "Consumo por OT".
         async listAll() {
-          const { data, error } = await getSupabase().from('repuestos_ot').select('*').eq('activo', true);
-          if (error) throw error;
-          return (data ?? []).map(repuestoOTFromDb);
+          return (await selectAll('repuestos_ot', repuestoOTFromDb)).filter((r) => r.status === 'Activo');
         },
         async asignarRepuesto({ orden_trabajo_id, articulo_id, edificio_id, cantidad, usuario_id }) {
           const { data, error } = await getSupabase().rpc('ot_asignar_repuesto', {
