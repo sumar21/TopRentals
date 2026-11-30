@@ -1,6 +1,6 @@
 // mobile/Home Tecnico — landing/dispatcher hub for field technicians.
 // docs/analysis/mobile_Home_Tecnico.md react_mapping.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, Wrench, ClipboardList, Fan, AlertTriangle, CalendarClock, Loader2, Sun, Moon, Monitor, type LucideIcon } from 'lucide-react';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -62,10 +62,15 @@ const HomeTecnicoView: React.FC = () => {
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
   const [loadingStats, setLoadingStats] = useState(false);
 
+  // Only the latest loadOts call may write state: the mount call runs with selected=null (towers=[]) and can
+  // resolve AFTER the selected-building call, wiping the list to "Sin Tareas Pendientes" (seen ~1 in 8 loads).
+  const otsReq = useRef(0);
   const loadOts = useCallback(async () => {
     if (!user) return;
+    const req = ++otsReq.current;
     try {
       const rows = await api.ots.list();
+      if (req !== otsReq.current) return;
       // Las OTs abiertas se asignan por EDIFICIO, no por técnico (el técnico se estampa recién al
       // cerrar). Por eso la lista trae TODAS las del edificio seleccionado (por torre/zona) que no
       // estén cerradas/anuladas — mismo criterio que el KPI 'otsAbiertas' de abajo.
