@@ -1053,10 +1053,9 @@ $$;
 -- 0002_rls_hardening.sql). usuarios lost its raw-UPDATE path (perfil/activo can no
 -- longer be rewritten with direct table SQL), plus the articulos SharePoint mirror
 -- insert and the unidades ventilation flags. Re-exposed here, vetted.
--- NOTE: these RPCs carry NO per-perfil check — an authenticated caller can still
--- invoke usuario_actualizar with any perfil. Fully preventing self-promotion is the
--- separate per-perfil-authz layer (deliberately deferred). DEFINER only narrows the
--- write surface to this vetted, typed path; it is NOT authorization.
+-- NOTE: the usuario_* RPCs are Admin-only since 0022_usuarios_seguridad.sql
+-- (es_admin_actual(): active Admin linked to the caller, or no JWT = service role / SQL Editor).
+-- The articulos / unidades RPCs below still carry no per-perfil check.
 -- ============================================================================
 
 -- usuarios ABM insert. usuario_app + perfil are NOT NULL (the form always sends them);
@@ -1070,6 +1069,9 @@ AS $$
 DECLARE
   v_id bigint;
 BEGIN
+  IF NOT es_admin_actual() THEN
+    RAISE EXCEPTION 'No autorizado para crear usuarios.';
+  END IF;
   INSERT INTO usuarios (
     nombre, apellido, concat_name, usuario_app, dni, fecha_nac, mail, num_cel,
     edificio_id, edificio_default, pais, dashboard_global, edificios_dash, perfil, validado, wapp_default, mnt_global,
@@ -1096,8 +1098,11 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF NOT es_admin_actual() THEN
+    RAISE EXCEPTION 'No autorizado para modificar usuarios.';
+  END IF;
   UPDATE usuarios SET
-    nombre           = CASE WHEN p_patch ? 'nombre'           THEN p_patch->>'nombre'                   ELSE nombre END,
+    nombre          = CASE WHEN p_patch ? 'nombre'           THEN p_patch->>'nombre'                   ELSE nombre END,
     apellido         = CASE WHEN p_patch ? 'apellido'         THEN p_patch->>'apellido'                 ELSE apellido END,
     concat_name      = CASE WHEN p_patch ? 'concat_name'      THEN p_patch->>'concat_name'              ELSE concat_name END,
     usuario_app      = CASE WHEN p_patch ? 'usuario_app'      THEN p_patch->>'usuario_app'              ELSE usuario_app END,
@@ -1135,6 +1140,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  IF NOT es_admin_actual() THEN
+    RAISE EXCEPTION 'No autorizado para dar de baja usuarios.';
+  END IF;
   UPDATE usuarios SET activo = false WHERE id = p_id;
 END;
 $$;
