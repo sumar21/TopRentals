@@ -20,6 +20,9 @@ import { errorMessage } from '../../utils/errorMessage';
 
 interface StagedPhoto { id: string; file: File; url: string; }
 
+// Required-field marker: red and bold so it reads at a glance (the plain muted " *" went unnoticed).
+const Req = () => <span className="ml-0.5 text-sm font-bold text-destructive" aria-hidden="true">*</span>;
+
 export interface NuevaEditarOTModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -49,10 +52,14 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
   const [savedDocs, setSavedDocs] = useState<{ doc: Documento; url: string }[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // Highlight missing required fields. On edit it starts on: mobile "SOLICITUD OT" rows arrive without
+  // tipo/tarea/días/personas, and a silently disabled Guardar left users stuck (OT 7027).
+  const [showErrors, setShowErrors] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setError('');
+    setShowErrors(!!ot);
     if (ot) {
       const unidad = ot.unidad_id != null ? unidades.find((u) => u.id === ot.unidad_id) : undefined;
       setFechaInicio((ot.fecha_inicio ?? '').slice(0, 10));
@@ -103,7 +110,15 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
     [unidades, edificioId],
   );
 
-  const isValid = fechaInicio && edificioId && unidadId && prioridad && tipoTrabajo && tipoTarea && diasEstimado && personasRequeridas && detalle.trim();
+  const required: [string, string][] = [
+    ['Fecha de la OT', fechaInicio], ['Torre', edificioId], ['Departamento', unidadId], ['Prioridad', prioridad],
+    ['Tipo de trabajo', tipoTrabajo], ['Tipo de tarea', tipoTarea], ['Días estimados', diasEstimado],
+    ['Personas necesarias', personasRequeridas], ['Detalle', detalle.trim()],
+  ];
+  const missing = required.filter(([, v]) => !v).map(([label]) => label);
+  const isValid = missing.length === 0;
+  const invalid = (label: string) => !readOnly && showErrors && missing.includes(label);
+  const invalidCls = 'border-destructive focus:ring-destructive/30 focus-visible:ring-destructive/30';
 
   const handleFiles = (files: FileList | null) => {
     if (!files) return;
@@ -117,7 +132,8 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
   });
 
   const handleSave = async () => {
-    if (!isValid || !user) return;
+    if (!isValid) { setShowErrors(true); return; }
+    if (!user) return;
     setSaving(true);
     setError('');
     try {
@@ -204,23 +220,24 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Fecha de la OT *</label>
-              <DatePicker value={fechaInicio} onChange={setFechaInicio} disabled={readOnly} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Fecha de la OT<Req /></label>
+              <DatePicker value={fechaInicio} onChange={setFechaInicio} disabled={readOnly} className={invalid('Fecha de la OT') ? invalidCls : undefined} />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Torre *</label>
-              <Select value={edificioId} onChange={(v) => { setEdificioId(v); setUnidadId(''); }} options={edificioOptions} placeholder="Seleccionar…" disabled={readOnly} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Torre<Req /></label>
+              <Select value={edificioId} onChange={(v) => { setEdificioId(v); setUnidadId(''); }} options={edificioOptions} placeholder="Seleccionar…" disabled={readOnly} className={invalid('Torre') ? invalidCls : undefined} />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Departamento *</label>
-              <Combobox value={unidadId} onChange={setUnidadId} options={unidadOptions} placeholder={edificioId ? 'Seleccionar…' : 'Elegí una torre primero'} searchPlaceholder="Buscar depto…" disabled={readOnly || !edificioId} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Departamento<Req /></label>
+              {/* Combobox puts className on its wrapper div, so the border goes on the inner button. */}
+              <Combobox value={unidadId} onChange={setUnidadId} options={unidadOptions} placeholder={edificioId ? 'Seleccionar…' : 'Elegí una torre primero'} searchPlaceholder="Buscar depto…" disabled={readOnly || !edificioId} className={invalid('Departamento') ? '[&>button]:border-destructive' : undefined} />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Prioridad</label>
-              <Select value={prioridad} onChange={setPrioridad} options={PRIORIDAD_OPTIONS} disabled={readOnly} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Prioridad<Req /></label>
+              <Select value={prioridad} onChange={setPrioridad} options={PRIORIDAD_OPTIONS} disabled={readOnly} className={invalid('Prioridad') ? invalidCls : undefined} />
             </div>
             <div>
               <label className="text-xs font-medium text-muted-foreground mb-1 block">Requiere parada de equipo</label>
@@ -230,28 +247,30 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Tipo de trabajo *</label>
-              <Select value={tipoTrabajo} onChange={setTipoTrabajo} options={TIPO_TRABAJO_OPTIONS} placeholder="Seleccionar…" disabled={readOnly} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Tipo de trabajo<Req /></label>
+              <Select value={tipoTrabajo} onChange={setTipoTrabajo} options={TIPO_TRABAJO_OPTIONS} placeholder="Seleccionar…" disabled={readOnly} className={invalid('Tipo de trabajo') ? invalidCls : undefined} />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Tipo de tarea *</label>
-              <Select value={tipoTarea} onChange={setTipoTarea} options={TIPO_TAREA_OPTIONS} placeholder="Seleccionar…" disabled={readOnly} />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Tipo de tarea<Req /></label>
+              <Select value={tipoTarea} onChange={setTipoTarea} options={TIPO_TAREA_OPTIONS} placeholder="Seleccionar…" disabled={readOnly} className={invalid('Tipo de tarea') ? invalidCls : undefined} />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Días estimados *</label>
-              <NumberInput min={0} value={diasEstimado} onChange={(e) => setDiasEstimado(e.target.value)} disabled={readOnly} placeholder="Ej: 3" />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Días estimados<Req /></label>
+              <NumberInput min={0} value={diasEstimado} onChange={(e) => setDiasEstimado(e.target.value)} disabled={readOnly} placeholder="Ej: 3"
+                aria-invalid={invalid('Días estimados') || undefined} className={invalid('Días estimados') ? invalidCls : undefined} />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Personas necesarias *</label>
-              <NumberInput min={0} value={personasRequeridas} onChange={(e) => setPersonasRequeridas(e.target.value)} disabled={readOnly} placeholder="Ej: 2" />
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Personas necesarias<Req /></label>
+              <NumberInput min={0} value={personasRequeridas} onChange={(e) => setPersonasRequeridas(e.target.value)} disabled={readOnly} placeholder="Ej: 2"
+                aria-invalid={invalid('Personas necesarias') || undefined} className={invalid('Personas necesarias') ? invalidCls : undefined} />
             </div>
           </div>
 
           <div>
-            <label className="text-xs font-medium text-muted-foreground mb-1 block">Detalle *</label>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Detalle<Req /></label>
             <textarea rows={3} maxLength={1000} value={detalle} onChange={(e) => setDetalle(e.target.value)} disabled={readOnly}
-              placeholder="Describí el problema o la tarea…"
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring resize-none disabled:opacity-50" />
+              placeholder="Describí el problema o la tarea…" aria-invalid={invalid('Detalle') || undefined}
+              className={`w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring resize-none disabled:opacity-50 ${invalid('Detalle') ? 'border-destructive' : 'border-input'}`} />
           </div>
 
           <div>
@@ -301,10 +320,15 @@ const NuevaEditarOTModal: React.FC<NuevaEditarOTModalProps> = ({ isOpen, onClose
           </div>
         </div>
 
-        <div className="p-4 border-t bg-muted/20 flex flex-col sm:flex-row justify-end gap-2">
+        <div className="p-4 border-t bg-muted/20 flex flex-col sm:flex-row sm:items-center justify-end gap-2">
+          {!readOnly && showErrors && missing.length > 0 && (
+            <p role="alert" className="sm:mr-auto text-xs text-destructive flex items-start gap-1.5">
+              <AlertCircle className="h-4 w-4 shrink-0" /> Completá los campos obligatorios: {missing.join(', ')}.
+            </p>
+          )}
           <Button variant="outline" onClick={onClose} disabled={saving} className="w-full sm:w-auto">{readOnly ? 'Cerrar' : 'Cancelar'}</Button>
           {!readOnly && (
-            <Button onClick={handleSave} disabled={!isValid || saving} className="min-w-[140px] w-full sm:w-auto gap-2">
+            <Button onClick={handleSave} disabled={saving} className="min-w-[140px] w-full sm:w-auto gap-2">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} {ot ? 'Guardar' : 'Agregar'}
             </Button>
           )}
