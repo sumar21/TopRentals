@@ -208,6 +208,10 @@ export function createMockAdapter(): DataApi {
         await sleep();
         return structuredClone(db.usuarios.find((u) => u.id === id) ?? null);
       },
+      async passwordSeed(id) {
+        await sleep();
+        return db.usuarios.find((u) => u.id === id)?.password_seed ?? null;
+      },
       async crear(input, password) {
         await sleep();
         const row: Usuario = { id: nextId(db.usuarios), created_at: nowIso(), updated_at: nowIso(), ...input };

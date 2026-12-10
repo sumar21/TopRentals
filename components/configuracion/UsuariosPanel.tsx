@@ -68,6 +68,9 @@ const UsuarioFormModal: React.FC<{
   const [form, setForm] = useState<FormState>(emptyForm);
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const [saving, setSaving] = useState(false);
+  // Stored password of the edited user, fetched Admin-only (list/get no longer carry it). Until `ready`,
+  // saving must NOT reset the auth password: the ddmm fallback would overwrite a custom migrated one.
+  const [seed, setSeed] = useState<{ value: string | null; ready: boolean }>({ value: null, ready: true });
   const isNew = !usuario;
 
   useEffect(() => {
@@ -77,6 +80,17 @@ const UsuarioFormModal: React.FC<{
         : emptyForm);
       setErrors({});
     }
+  }, [isOpen, usuario]);
+
+  useEffect(() => {
+    if (!isOpen || !usuario) { setSeed({ value: null, ready: true }); return; }
+    let alive = true;
+    setSeed({ value: null, ready: false });
+    api.usuarios.passwordSeed(usuario.id).then(
+      (value) => { if (alive) setSeed({ value, ready: true }); },
+      () => { /* stays not-ready: the save keeps the current password instead of guessing it */ },
+    );
+    return () => { alive = false; };
   }, [isOpen, usuario]);
 
   if (!visible) return null;
@@ -104,7 +118,7 @@ const UsuarioFormModal: React.FC<{
 
   // La contraseña real (migrada de SharePoint) tiene prioridad; si no hay (usuario nuevo), se
   // deriva del ddmm de la fecha de nacimiento.
-  const passwordPreview = usuario?.password_seed || passwordFromFechaNac(form.fechaNac);
+  const passwordPreview = seed.ready ? seed.value || passwordFromFechaNac(form.fechaNac) : '';
 
   const validate = (): boolean => {
     const next: Partial<Record<keyof FormState, string>> = {};
@@ -115,7 +129,7 @@ const UsuarioFormModal: React.FC<{
     if (!form.usuarioApp.trim()) next.usuarioApp = 'El usuario es obligatorio.';
     // Fecha de nacimiento obligatoria SOLO cuando la contraseña sale de ella (usuario nuevo).
     // Los migrados ya tienen su contraseña real (password_seed) y pueden no tener fecha cargada.
-    if (!form.fechaNac && !usuario?.password_seed) next.fechaNac = 'La fecha de nacimiento es obligatoria (define la contraseña).';
+    if (!form.fechaNac && seed.ready && !seed.value) next.fechaNac = 'La fecha de nacimiento es obligatoria (define la contraseña).';
     if (form.mail && !/^\S+@\S+\.\S+$/.test(form.mail)) next.mail = 'El mail no es válido.';
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -154,7 +168,7 @@ const UsuarioFormModal: React.FC<{
         status: usuario?.status ?? ('ALTA' as const),
         legacy_id_usr: usuario?.legacy_id_usr ?? null,
       };
-      if (usuario) await api.usuarios.actualizar(usuario.id, payload, passwordPreview);
+      if (usuario) await api.usuarios.actualizar(usuario.id, payload, passwordPreview || undefined);
       else await api.usuarios.crear(payload, passwordPreview);
       showToast(usuario ? 'Usuario actualizado.' : 'Usuario creado.', 'success');
       onSaved();

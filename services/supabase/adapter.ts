@@ -66,6 +66,13 @@ const ALIAS_DOMAIN = 'users.toprentals.internal';
 const aliasFor = (usuarioApp: string) =>
   `${usuarioApp.normalize('NFKD').toLowerCase().replace(/[^a-z0-9._-]/g, '')}@${ALIAS_DOMAIN}`;
 
+// Every usuarios column EXCEPT password_seed: that one is Admin-only (usuario_password_seed RPC, 0022)
+// and stops being readable by `authenticated` (0023), so a select('*') on usuarios would fail.
+const USUARIO_COLS =
+  'id,auth_user_id,nombre,apellido,concat_name,usuario_app,dni,fecha_nac,mail,num_cel,edificio_id,edificio_default,' +
+  'pais,perfil,validado,wapp_default,mnt_global,aplicacion,es_testing,activo,legacy_id_usr,created_at,updated_at,' +
+  'dashboard_global,edificios_dash';
+
 // PostgREST caps a single response at db-max-rows (1000 on Supabase), so a bare
 // .select('*') silently returns only the first 1000 rows ordered by id — which, for
 // ordenes_trabajo (4140 rows), drops every recent/open OT and leaves the board empty.
@@ -107,15 +114,15 @@ async function selectAll<T>(table: string, mapper: (row: any) => T, columns = '*
   return rows.map(mapper);
 }
 
-async function selectOne<T>(table: string, id: number, mapper: (row: any) => T): Promise<T | null> {
-  const { data, error } = await getSupabase().from(table).select('*').eq('id', id).maybeSingle();
+async function selectOne<T>(table: string, id: number, mapper: (row: any) => T, columns = '*'): Promise<T | null> {
+  const { data, error } = await getSupabase().from(table).select(columns).eq('id', id).maybeSingle();
   if (error) throw error;
   return data ? mapper(data) : null;
 }
 
 /** Like selectOne, but for right-after-an-RPC re-selects where the row is known to exist. */
-async function selectOneRequired<T>(table: string, id: number, mapper: (row: any) => T): Promise<T> {
-  const { data, error } = await getSupabase().from(table).select('*').eq('id', id).single();
+async function selectOneRequired<T>(table: string, id: number, mapper: (row: any) => T, columns = '*'): Promise<T> {
+  const { data, error } = await getSupabase().from(table).select(columns).eq('id', id).single();
   if (error) throw error;
   return mapper(data);
 }
@@ -183,7 +190,7 @@ export function createSupabaseAdapter(): DataApi {
 
         const { data: byAuthId, error: err1 } = await sb
           .from('usuarios')
-          .select('*')
+          .select(USUARIO_COLS)
           .eq('auth_user_id', authData.user.id)
           .maybeSingle();
         if (err1) throw err1;
@@ -192,7 +199,7 @@ export function createSupabaseAdapter(): DataApi {
         if (!row) {
           const { data: byUsuarioApp, error: err2 } = await sb
             .from('usuarios')
-            .select('*')
+            .select(USUARIO_COLS)
             .eq('usuario_app', usuario)
             .maybeSingle();
           if (err2) throw err2;
@@ -205,8 +212,13 @@ export function createSupabaseAdapter(): DataApi {
     },
 
     usuarios: {
-      list: () => selectAll('usuarios', usuarioFromDb),
-      get: (id) => selectOne('usuarios', id, usuarioFromDb),
+      list: () => selectAll('usuarios', usuarioFromDb, USUARIO_COLS),
+      get: (id) => selectOne('usuarios', id, usuarioFromDb, USUARIO_COLS),
+      async passwordSeed(id) {
+        const { data, error } = await getSupabase().rpc('usuario_password_seed', { p_id: id });
+        if (error) throw error;
+        return (data as string | null) ?? null;
+      },
       async crear(input, password) {
         // usuarios is SELECT-only for authenticated → write via the DEFINER RPC (this closes the
         // raw-UPDATE path to perfil/activo; per-perfil authz still lives client-side). See supabase/rpc.sql.
@@ -222,7 +234,7 @@ export function createSupabaseAdapter(): DataApi {
           p_usuario_id: id, p_email: aliasFor(input.usuario_app), p_password: password, p_usuario_app: input.usuario_app,
         });
         if (provErr) throw provErr;
-        return selectOneRequired('usuarios', id, usuarioFromDb);
+        return selectOneRequired('usuarios', id, usuarioFromDb, USUARIO_COLS);
       },
       async actualizar(id, patch, password) {
         const { status, ...rest } = patch;
@@ -230,7 +242,7 @@ export function createSupabaseAdapter(): DataApi {
         if (status !== undefined) p_patch.activo = status === 'ALTA';
         const { error } = await getSupabase().rpc('usuario_actualizar', { p_id: id, p_patch });
         if (error) throw usuarioUniqueError(error);
-        const u = await selectOneRequired('usuarios', id, usuarioFromDb);
+        const u = await selectOneRequired('usuarios', id, usuarioFromDb, USUARIO_COLS);
         // Solo re-provisiona/actualiza la contraseña si el caller la pasó (el toggle ALTA/BAJA no).
         // provision_auth_user resuelve solo si crea la cuenta (auth_user_id null) o solo pisa el hash.
         if (password) {
