@@ -7,7 +7,10 @@ app calls it via `supabase.functions.invoke('sharepoint-write', { body: { action
 Kept the function name `sharepoint-write` even though it now also sends mail, so the
 existing deploy target doesn't change.
 
-`verify_jwt` is left at its default (on) — only authenticated app users can invoke it.
+`verify_jwt` is NOT protection (the public anon key is a valid JWT), so the function itself requires
+`Authorization: Bearer <user session JWT>` (`supabase.functions.invoke` sends it automatically) and an
+active row in `usuarios` for that user; otherwise 401. The old `user-provision` action was removed
+(accounts are provisioned via the Admin-gated RPC `provision_auth_user`).
 
 ## Deploy
 

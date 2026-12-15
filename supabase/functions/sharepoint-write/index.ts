@@ -1,8 +1,8 @@
 // Server-side Graph proxy for TopRentals (Fase 3): SharePoint write-back PLUS outbound
 // mail. Runs server-side because the MS Graph client secret can't reach the browser.
-// `verify_jwt` stays on (Supabase default) — only authenticated app users can invoke this
-// function. Kept the name `sharepoint-write` (renaming would change the deploy target
-// already handed to ops) even though it now also sends mail.
+// AUTH: `verify_jwt` is NOT protection (the public anon key is a valid JWT), so the handler
+// authenticates the caller itself — see authenticate(). Kept the name `sharepoint-write`
+// (renaming would change the deploy target already handed to ops) even though it now also sends mail.
 //
 // Body: { action: 'articulo-upsert' | 'unidad-ventilacion' | 'send-mail', payload: {...} }
 // HTTP shape (token -> resolve site -> resolve list -> create/update) is the exact
@@ -14,12 +14,6 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const SP_LIST_ARTICULOS = '99.ABM_Articulos';
 const SP_LIST_UNIDADES = '99.ABM_TipoUnidades';
 
-// Login por email alias sintético (la mayoría de los usuarios no tiene mailbox real). DEBE coincidir
-// EXACTO con aliasFor de services/supabase/adapter.ts y del backfill (scripts/migrate/src/provision-auth.ts).
-const ALIAS_DOMAIN = 'users.toprentals.internal';
-const aliasFor = (usuarioApp: string) =>
-  `${usuarioApp.normalize('NFKD').toLowerCase().replace(/[^a-z0-9._-]/g, '')}@${ALIAS_DOMAIN}`;
-
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
 }
@@ -27,6 +21,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 // CORS: the app calls this from the browser via supabase.functions.invoke, so every response —
 // including the preflight OPTIONS and the error paths — must carry these headers, or the browser
 // blocks the response and supabase-js surfaces it as "Failed to send a request to the Edge Function".
+// CORS is not the security boundary here — the JWT check in authenticate() is.
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -206,23 +201,6 @@ async function handleSendMail(rawPayload: unknown): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
-interface UserProvisionPayload {
-  usuario_id: number;
-  usuario_app: string;
-  password: string;
-  auth_user_id?: string | null;
-}
-
-function validateUserProvision(payload: unknown): UserProvisionPayload | null {
-  if (!isRecord(payload)) return null;
-  const { usuario_id, usuario_app, password, auth_user_id } = payload;
-  if (typeof usuario_id !== 'number') return null;
-  if (typeof usuario_app !== 'string' || !usuario_app.trim()) return null;
-  if (typeof password !== 'string' || password.length < 4) return null;
-  if (auth_user_id !== undefined && auth_user_id !== null && typeof auth_user_id !== 'string') return null;
-  return { usuario_id, usuario_app, password, auth_user_id: (auth_user_id as string | null | undefined) ?? null };
-}
-
 // SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY se inyectan automáticamente en las Edge Functions.
 function adminClient() {
   return createClient(requireEnv('SUPABASE_URL'), requireEnv('SUPABASE_SERVICE_ROLE_KEY'), {
@@ -230,33 +208,16 @@ function adminClient() {
   });
 }
 
-// Provisiona / actualiza la cuenta auth.users de un usuario del ABM (email alias + password ddmm).
-// TRUST BOUNDARY (pendiente de endurecer): verify_jwt garantiza un caller autenticado, pero NO valida
-// que sea Admin — igual que el resto de acciones de esta función. La ABM de usuarios ya está gateada a
-// Admin en la UI; para blindar contra un usuario autenticado malicioso, chequear el perfil del JWT acá.
-async function handleUserProvision(rawPayload: unknown): Promise<Response> {
-  const payload = validateUserProvision(rawPayload);
-  if (!payload) return jsonResponse({ error: 'payload invalido para user-provision' }, 400);
-
+// The caller must hold a real user session: Bearer JWT -> auth user -> ACTIVE row in `usuarios`.
+// The public anon key is a valid JWT but has no user, so getUser() rejects it.
+async function authenticate(req: Request): Promise<boolean> {
+  const jwt = /^Bearer\s+(.+)$/i.exec(req.headers.get('Authorization') ?? '')?.[1]?.trim();
+  if (!jwt) return false;
   const sb = adminClient();
-  const email = aliasFor(payload.usuario_app);
-
-  if (payload.auth_user_id) {
-    const { error } = await sb.auth.admin.updateUserById(payload.auth_user_id, {
-      email,
-      password: payload.password,
-      email_confirm: true,
-    });
-    if (error) return jsonResponse({ error: error.message }, 502);
-    return jsonResponse({ ok: true, auth_user_id: payload.auth_user_id });
-  }
-
-  // Alta: crear la cuenta y linkearla en usuarios.auth_user_id (service-role bypasea RLS).
-  const { data, error } = await sb.auth.admin.createUser({ email, password: payload.password, email_confirm: true });
-  if (error || !data.user) return jsonResponse({ error: error?.message ?? 'no se pudo crear la cuenta de auth' }, 502);
-  const { error: linkErr } = await sb.from('usuarios').update({ auth_user_id: data.user.id }).eq('id', payload.usuario_id);
-  if (linkErr) return jsonResponse({ error: linkErr.message }, 502);
-  return jsonResponse({ ok: true, auth_user_id: data.user.id });
+  const { data, error } = await sb.auth.getUser(jwt);
+  if (error || !data.user) return false;
+  const { data: row } = await sb.from('usuarios').select('activo').eq('auth_user_id', data.user.id).maybeSingle();
+  return row?.activo === true;
 }
 
 Deno.serve(async (req) => {
@@ -264,6 +225,12 @@ Deno.serve(async (req) => {
   // headers (204, no body). Without this the preflight got a 405 and the POST was never sent.
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
   if (req.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405);
+
+  try {
+    if (!(await authenticate(req))) return jsonResponse({ error: 'No autenticado' }, 401);
+  } catch (err) {
+    return graphErrorResponse(err);
+  }
 
   let body: unknown;
   try {
@@ -283,8 +250,6 @@ Deno.serve(async (req) => {
         return await handleUnidadVentilacion(body.payload);
       case 'send-mail':
         return await handleSendMail(body.payload);
-      case 'user-provision':
-        return await handleUserProvision(body.payload);
       default:
         return jsonResponse({ error: `Accion desconocida: ${body.action}` }, 400);
     }

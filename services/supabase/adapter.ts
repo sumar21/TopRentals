@@ -136,9 +136,10 @@ async function selectOneRequired<T>(table: string, id: number, mapper: (row: any
 const SKIP_SHAREPOINT_WRITES = false;
 
 async function invokeSharePointWrite<T = unknown>(action: string, payload: Record<string, unknown>): Promise<T> {
-  // 'send-mail' y 'user-provision' NO son escrituras a SharePoint (mail vía Graph / auth vía
-  // service-role) → nunca se skipean, deben ejecutarse de verdad aunque SKIP_SHAREPOINT_WRITES.
-  if (SKIP_SHAREPOINT_WRITES && action !== 'send-mail' && action !== 'user-provision') {
+  // 'send-mail' NO es una escritura a SharePoint (mail vía Graph) → nunca se skipea, debe
+  // ejecutarse de verdad aunque SKIP_SHAREPOINT_WRITES. functions.invoke manda el JWT de la sesión
+  // logueada (mismo cliente getSupabase()); la función lo exige (401 sin sesión).
+  if (SKIP_SHAREPOINT_WRITES && action !== 'send-mail') {
     console.warn(`[testing] SharePoint write '${action}' skipped (SKIP_SHAREPOINT_WRITES); Postgres is still written.`);
     // Return the shape each caller expects: articulo-upsert needs an id for the local mirror insert
     // (synthesize a test id that won't collide with real, small SharePoint ids); others just need ok.
